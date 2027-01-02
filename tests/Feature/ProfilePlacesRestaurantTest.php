@@ -342,3 +342,136 @@ it('combines suggested vibe tags with the weather_dependent tag without duplicat
 
     expect($restaurant->refresh()->vibe_tags)->toBe(['weather_dependent', 'lively']);
 });
+
+it('asks Jev the expected questions with their instructions and choice labels', function () {
+    $restaurant = placesRestaurant();
+
+    $this->mock(JevService::class)
+        ->shouldReceive('ask')
+        ->once()
+        ->withArgs(function (mixed $state, array $questions): bool {
+            expect($questions)->toBe([
+                'primary_cuisine' => [
+                    'type' => 'choice',
+                    'instructions' => 'Which cuisine best describes this restaurant?',
+                    'criteria' => [
+                        'american' => 'American',
+                        'italian' => 'Italian',
+                        'mexican' => 'Mexican',
+                        'asian_general' => 'Asian (general)',
+                        'chinese' => 'Chinese',
+                        'japanese' => 'Japanese',
+                        'thai' => 'Thai',
+                        'vietnamese' => 'Vietnamese',
+                        'korean' => 'Korean',
+                        'indian' => 'Indian',
+                        'mediterranean' => 'Mediterranean',
+                        'bbq' => 'BBQ',
+                        'seafood' => 'Seafood',
+                        'pizza' => 'Pizza',
+                        'breakfast' => 'Breakfast',
+                        'cafe' => 'Cafe',
+                        'bar_food' => 'Bar food',
+                        'other' => 'Other',
+                    ],
+                ],
+                'patio_quality' => [
+                    'type' => 'choice',
+                    'instructions' => 'How good is the outdoor seating at this restaurant?',
+                    'criteria' => [
+                        'none' => 'No outdoor seating',
+                        'decent' => 'Some outdoor tables',
+                        'destination' => 'A patio people go there for',
+                    ],
+                ],
+                'indoor_vibe_when_cold' => [
+                    'type' => 'choice',
+                    'instructions' => 'How does the indoor atmosphere feel on a cold day?',
+                    'criteria' => [
+                        'cozy' => 'Warm and cozy',
+                        'neutral' => 'Neither cozy nor cold',
+                        'sterile' => 'Bright, cold or impersonal',
+                    ],
+                ],
+                'service_level' => [
+                    'type' => 'choice',
+                    'instructions' => 'What level of service does this restaurant offer?',
+                    'criteria' => [
+                        'fast_food' => 'Fast food',
+                        'fast_casual' => 'Fast casual',
+                        'casual' => 'Casual',
+                        'upscale_casual' => 'Upscale casual',
+                        'fine_dining' => 'Fine dining',
+                    ],
+                ],
+                'weather_dependent' => [
+                    'type' => 'noul',
+                    'instructions' => 'Is this place mainly outdoors or seasonal (food truck, rooftop, beer garden, patio-only), so bad weather makes it a poor choice?',
+                ],
+                'vibe_energy' => [
+                    'type' => 'choice',
+                    'instructions' => 'Which energy tag best describes this restaurant?',
+                    'criteria' => ['lively' => 'Lively', 'quiet' => 'Quiet', 'moderate' => 'Moderate'],
+                ],
+                'vibe_occasion' => [
+                    'type' => 'choice',
+                    'instructions' => 'Which occasion tag best describes this restaurant?',
+                    'criteria' => ['casual' => 'Casual', 'date_night' => 'Date night', 'special_occasion' => 'Special occasion', 'quick' => 'Quick'],
+                ],
+                'vibe_experience' => [
+                    'type' => 'choice',
+                    'instructions' => 'Which experience tag best describes this restaurant?',
+                    'criteria' => ['cozy' => 'Cozy', 'trendy' => 'Trendy', 'classic' => 'Classic', 'adventurous' => 'Adventurous'],
+                ],
+            ]);
+
+            return true;
+        })
+        ->andReturn([]);
+
+    app(ProfilePlacesRestaurant::class)->execute($restaurant);
+});
+
+it('does not add weather_dependent when the noul answer is not a number', function () {
+    $restaurant = placesRestaurant(['vibe_tags' => ['lively']]);
+
+    $this->mock(JevService::class)->shouldReceive('ask')->andReturn(['weather_dependent' => answer('noul', 'unknown')]);
+
+    app(ProfilePlacesRestaurant::class)->execute($restaurant);
+
+    expect($restaurant->refresh()->vibe_tags)->toBe(['lively']);
+});
+
+it('removes duplicate vibe tags and keeps the stored tags a sequential list', function () {
+    $restaurant = placesRestaurant(['vibe_tags' => ['lively', 'lively', 'quiet']]);
+
+    $this->mock(JevService::class)->shouldReceive('ask')->andReturn([]);
+
+    app(ProfilePlacesRestaurant::class)->execute($restaurant);
+
+    expect($restaurant->refresh()->vibe_tags)->toBe(['lively', 'quiet']);
+});
+
+it('holds the profiling lock for exactly 60 seconds', function (int $secondsLater, int $expectedCalls) {
+    $this->freezeTime();
+
+    $restaurant = placesRestaurant();
+    $calls = 0;
+
+    $this->mock(JevService::class)->shouldReceive('ask')->andReturnUsing(function () use (&$calls, $restaurant, $secondsLater): ?array {
+        if (++$calls === 1) {
+            $this->travel($secondsLater)->seconds();
+
+            app(ProfilePlacesRestaurant::class)->execute(Restaurant::find($restaurant->id));
+        }
+
+        return null;
+    });
+
+    app(ProfilePlacesRestaurant::class)->execute($restaurant);
+
+    expect($calls)->toBe($expectedCalls);
+})->with([
+    'still locked after 59 seconds' => [59, 1],
+    'released after 60 seconds' => [60, 2],
+]);
